@@ -483,7 +483,7 @@ read_allocsites(std::istream& in)
 	unsigned end_line;
 	opt<string> alloc_typename;
 	bool might_be_array = true; // default to "yes, might be"
-	/*  ^^ might_be_array will not be touched by read_allocs_line unless it find a typename  */
+	/*  ^^ read_allocs_line resets it so if it finds no typename  */
 
 	vector<allocsite> allocsites_to_add;
 	
@@ -586,7 +586,9 @@ int read_allocs_line(
 	}
 	else
 	{
-		/* No typename... */
+		/* No typename... and not the previous line's either. */
+		alloc_typename = opt<string>();
+		might_be_array = true;
 	}
 
 	return 0;
