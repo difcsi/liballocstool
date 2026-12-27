@@ -222,7 +222,8 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 			auto cu_die_name = *i_cu->get_name();
 			auto cu_comp_dir = *i_cu->get_comp_dir();
 
-			for (unsigned i_srcfile = 1; i_srcfile <= i_cu->source_file_count(); i_srcfile++)
+			for (unsigned i_srcfile = i_cu->source_file_first(), end = i_srcfile + i_cu->source_file_count();
+				i_srcfile < end; i_srcfile++)
 			{
 				/* Does this source file have a matching name? */
 				string current_sourcepath;
