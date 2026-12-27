@@ -495,6 +495,29 @@ int sticky_root_die::open_debug_via_build_id(int user_fd, opt<string> orig_file_
 	return ret_fd;
 }
 
+static opt<string> read_debugaltlink(int fd)
+{
+	opt<string> ret;
+	elf_version(EV_CURRENT);
+	Elf *e = elf_begin(fd, ELF_C_READ, nullptr);
+	size_t shstrndx;
+	if (elf_kind(e) == ELF_K_ELF && 0 == elf_getshdrstrndx(e, &shstrndx))
+	{
+		ElfW(Half) shndx = find_shndx(e, [e, shstrndx](unsigned idx, GElf_Shdr *shdr) -> bool {
+			const char *name = elf_strptr(e, shstrndx, shdr->sh_name);
+			return name && 0 == strcmp(name, ".gnu_debugaltlink");
+		});
+		if (shndx != (ElfW(Half)) -1)
+		{
+			Elf_Data *data = raw_data_by_shndx(e, shndx);
+			const char *name = reinterpret_cast<const char *>(data->d_buf);
+			ret = name ? string(name, strnlen(name, data->d_size)) : string();
+		}
+	}
+	elf_end(e);
+	return ret;
+}
+
 shared_ptr<sticky_root_die> sticky_root_die::create(int user_fd, opt<string> orig_file_abspath /* = none */)
 {
 	/* This is a helper not a constructor, because we have to
@@ -511,18 +534,25 @@ shared_ptr<sticky_root_die> sticky_root_die::create(int user_fd, opt<string> ori
 	 * just the fd, in order to be able to resolve debuglinks.
 	 * For now, just hope that the build ID method works. */
 	bool is_base = is_base_object(user_fd);
-	/* Easy case: a base object containing DWARF. */
-	if (is_base && has_dwarf(user_fd))
-	{ return std::make_shared<sticky_root_die>(user_fd, user_fd); }
 	int dbg_fd;
-	if (is_base)
+	/* Easy case: a base object containing DWARF. */
+	if (is_base && has_dwarf(user_fd)) dbg_fd = user_fd;
+	else if (is_base)
 	{
 		dbg_fd = open_debug_via_build_id(user_fd, orig_file_abspath);
 		if (dbg_fd == -1) dbg_fd = open_debuglink(user_fd, orig_file_abspath);
 	}
 	else dbg_fd = user_fd;
-	if (dbg_fd != -1) return std::make_shared<sticky_root_die>(dbg_fd, user_fd);
-	return std::shared_ptr<sticky_root_die>();
+	if (dbg_fd == -1) return std::shared_ptr<sticky_root_die>();
+	opt<string> altlink = read_debugaltlink(dbg_fd);
+	if (altlink)
+	{
+		std::cerr << "debug info refers to a shared dwz file, which is not supported: "
+			<< *altlink << std::endl;
+		if (dbg_fd != user_fd) close(dbg_fd);
+		return std::shared_ptr<sticky_root_die>();
+	}
+	return std::make_shared<sticky_root_die>(dbg_fd, user_fd);
 }
 
 sticky_root_die::sticky_root_die(int dwarf_fd, int base_elf_fd)
