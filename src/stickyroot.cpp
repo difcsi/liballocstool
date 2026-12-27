@@ -458,18 +458,35 @@ int sticky_root_die::open_debug_via_build_id(int user_fd, opt<string> orig_file_
 		 *      in a subdirectory whose name is identical to
 		 *      the leading directories of the executable’s absolute file name. */
 		std::vector<std::string> paths_to_try;
-		paths_to_try.push_back(
-				string("/usr/lib/debug/.build-id/")
+		std::vector<std::string> debug_dirs;
+		const char *extra_dirs = getenv("LIBALLOCS_DEBUG_PATH");
+		if (extra_dirs)
+		{
+			std::istringstream s(extra_dirs);
+			string dir;
+			while (std::getline(s, dir, ':'))
+			{
+				if (!dir.empty()) debug_dirs.push_back(dir);
+			}
+		}
+		debug_dirs.push_back("/usr/lib/debug");
+		for (auto i_dir = debug_dirs.begin(); i_dir != debug_dirs.end();
+			++i_dir)
+		{
+			paths_to_try.push_back(
+				*i_dir
+				+ "/.build-id/"
 				+ build_id_buf[0]
 				+ build_id_buf[1]
 				+ "/"
 				+ (build_id_buf + 2)
 				+ ".debug"
 			);
-		std::cerr << "Trying: " << *paths_to_try.begin() << std::endl;
+		}
 		for (auto i_path = paths_to_try.begin(); i_path != paths_to_try.end();
 			++i_path)
 		{
+			std::cerr << "Trying: " << *i_path << std::endl;
 			ret_fd = open(i_path->c_str(), O_RDONLY);
 			if (ret_fd != -1) break;
 		}
