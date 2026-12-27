@@ -669,7 +669,7 @@ void write_master_relation(master_relation_t& r,
 		string s = mangle_typename(k);
 
 		out << "extern struct uniqtype " << s << " __attribute__((weak)); "
-			<< "/* synthetic signedness complement of " << (*i_need_comp)->get_canonical_name()
+			<< "/* synthetic signedness complement of " << escape_for_comment((*i_need_comp)->get_canonical_name())
 			<< " */" << endl;
 	}
 
@@ -688,13 +688,13 @@ void write_master_relation(master_relation_t& r,
 		{
 			// we think we have done this one already, probably as an ARR0
 			out << "\n/* We should have previously output a definition of uniqtype for \""
-				<< i_vert->first.second 
+				<< escape_for_comment(i_vert->first.second)
 				<< "\" with summary code " << i_vert->first.first << " */\n";
 			continue;
 		}
 		auto opt_sz = i_vert->second->calculate_byte_size();
 		
-		out << "\n/* uniqtype for \"" << i_vert->first.second 
+		out << "\n/* uniqtype for \"" << escape_for_comment(i_vert->first.second)
 			<< "\" with summary code " << i_vert->first.first << " */\n";
 		std::vector< iterator_base > real_members;
 		std::vector< Dwarf_Unsigned > real_member_offsets;
@@ -789,7 +789,7 @@ void write_master_relation(master_relation_t& r,
 					if (i_edge.name_here())
 					{
 						string name = *i_edge.name_here();
-						out << "\"" << name << "\"";
+						out << "\"" << escape_for_literal(name) << "\"";
 					}
 					else
 					{
@@ -1168,7 +1168,7 @@ void write_master_relation(master_relation_t& r,
 		/* Output a synthetic complement if we need one. */
 		if (synthesise_complements.find(i_vert->second) != synthesise_complements.end())
 		{
-			out << "\n/* synthesised signedness-complement type for \"" << i_vert->first.second 
+			out << "\n/* synthesised signedness-complement type for \"" << escape_for_comment(i_vert->first.second)
 				<< "\" */\n";
 			// compute and print complement name
 			string complement_summary_code_string = summary_code_to_string(
@@ -1376,7 +1376,7 @@ void write_master_relation(master_relation_t& r,
 			}
 			else
 			{
-				out << "/* No unique meaning for alias \"" << i_set_by_name->first << "\"; set is {";
+				out << "/* No unique meaning for alias \"" << escape_for_comment(i_set_by_name->first) << "\"; set is {";
 				for (auto i_t = aliases_to_consider.begin(); i_t != aliases_to_consider.end(); ++i_t)
 				{
 					if (i_t != aliases_to_consider.begin()) cout << ",";
@@ -1599,7 +1599,7 @@ void write_uniqtype_related_array_element_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_pointee_type(std::ostream& o,
 	optional<string> maybe_mangled_typename,
@@ -1611,7 +1611,7 @@ void write_uniqtype_related_pointee_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_ultimate_pointee_type(std::ostream& o,
 	optional<string> maybe_mangled_typename,
@@ -1624,7 +1624,7 @@ void write_uniqtype_related_ultimate_pointee_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_subprogram_argument_type(std::ostream& o,
 	optional<string> maybe_mangled_typename,
@@ -1637,7 +1637,7 @@ void write_uniqtype_related_subprogram_argument_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_subprogram_return_type(std::ostream& o,
 	bool is_first,
@@ -1651,7 +1651,7 @@ void write_uniqtype_related_subprogram_return_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_contained_member_type(std::ostream& o,
 	bool is_first,
@@ -1667,7 +1667,7 @@ void write_uniqtype_related_contained_member_type(std::ostream& o,
 	else o << "(void*) 0";
 	o << ", " << offset << ", 0, 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_member_names(std::ostream& o,
 	bool is_first,
@@ -1681,7 +1681,7 @@ void write_uniqtype_related_member_names(std::ostream& o,
 	if (maybe_subobj_names) o << *maybe_subobj_names;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_signedness_complement_type(std::ostream& o,
 	optional<string> maybe_mangled_typename,
@@ -1693,7 +1693,7 @@ void write_uniqtype_related_signedness_complement_type(std::ostream& o,
 	if (maybe_mangled_typename) o << "&" << *maybe_mangled_typename;
 	else o << "(void*) 0";
 	o << " } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 void write_uniqtype_related_dummy(std::ostream& o,
 	optional<string> comment_str
@@ -1701,7 +1701,7 @@ void write_uniqtype_related_dummy(std::ostream& o,
 {
 	/* begin the struct */
 	o << "{ { t: { (void*) 0 } } }";
-	if (comment_str) o << " /* " << *comment_str << " */ ";
+	if (comment_str) o << " /* " << escape_for_comment(*comment_str) << " */ ";
 }
 
 void write_uniqtype_close(std::ostream& o, const string& mangled_name, optional<unsigned> n_contained)
