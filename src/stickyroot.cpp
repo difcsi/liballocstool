@@ -719,6 +719,27 @@ sticky_root_die::static_descr::address_range() const
 	}
 }
 
+static boost::icl::discrete_interval<Dwarf_Addr>
+symbol_range_of(iterator_df<variable_die> i_var,
+	const boost::icl::interval_map< Dwarf_Addr, sticky_root_die::static_descr_set >& statics)
+{
+	try
+	{
+		Dwarf_Addr addr = expr::evaluator(i_var->get_static_location().loc_for_vaddr(0),
+			i_var->get_spec(i_var.root()), {}).tos();
+		auto found = statics.find(addr);
+		if (found != statics.end()) for (auto i_descr = found->second.begin();
+			i_descr != found->second.end(); ++i_descr)
+		{
+			if (i_descr->k != sticky_root_die::static_descr::DWARF
+				&& i_descr->address_range().lower() == addr) return i_descr->address_range();
+		}
+	}
+	catch (dwarf::lib::No_entry) {}
+	catch (dwarf::expr::Not_supported) {}
+	return boost::icl::interval<Dwarf_Addr>::right_open(0, 0);
+}
+
 boost::icl::interval_map< Dwarf_Addr, sticky_root_die::static_descr_set >
 sticky_root_die::get_statics()
 {
@@ -790,6 +811,10 @@ sticky_root_die::get_statics()
 		{
 			static_descr elem(i.as_a<program_element_die>());
 			auto interval = elem.address_range();
+			if (interval.upper() - interval.lower() == 0 && i.tag_here() == DW_TAG_variable)
+			{
+				interval = symbol_range_of(i.as_a<variable_die>(), statics);
+			}
 			if (interval.upper() - interval.lower() == 0) continue;
 			static_descr_set singleton_set;
 			singleton_set.insert(elem);

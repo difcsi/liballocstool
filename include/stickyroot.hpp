@@ -339,7 +339,7 @@ public:
 		boost::icl::discrete_interval<Dwarf_Addr> interval = p.first;
 		for (auto i_descr = p.second.begin(); i_descr != p.second.end(); ++i_descr)
 		{
-			if (i_descr->address_range() != interval)
+			if (!boost::icl::is_empty(i_descr->address_range()) && i_descr->address_range() != interval)
 			{
 				std::cerr << "Warning: saw static descr (";
 				std::cerr << *i_descr;
