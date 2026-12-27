@@ -234,6 +234,43 @@ name_for_complement_base_type(iterator_df<base_type_die> base_t);
 string 
 summary_code_to_string(opt<uint32_t> code);
 
+inline bool ends_with(const string& s, const string& suffix)
+{
+	return s.length() >= suffix.length()
+		&& 0 == s.compare(s.length() - suffix.length(), suffix.length(), suffix);
+}
+
+/* "??/" is a trigraph for a backslash. Octal, because the assembler lacks "\?". */
+inline string escape_for_literal(const string& s)
+{
+	string escaped;
+	for (auto i_char = s.begin(); i_char != s.end(); ++i_char)
+	{
+		unsigned char c = *i_char;
+		if (c == '"' || c == '\\') { escaped += '\\'; escaped += c; }
+		else if (c < ' ' || c == 127 || (c == '?' && ends_with(escaped, "?")))
+		{
+			std::ostringstream octal;
+			octal << '\\' << std::oct << std::setw(3) << std::setfill('0') << (int) c;
+			escaped += octal.str();
+		}
+		else escaped += c;
+	}
+	return escaped;
+}
+inline string escape_for_comment(const string& s)
+{
+	string escaped;
+	for (auto i_char = s.begin(); i_char != s.end(); ++i_char)
+	{
+		unsigned char c = *i_char;
+		bool harmful = c < ' ' || c == 127 || c == '\\'
+			|| (c == '/' && (ends_with(escaped, "*") || ends_with(escaped, "??")));
+		escaped += harmful ? '_' : c;
+	}
+	return escaped;
+}
+
 inline string mangle_string(const string& s)
 {
 	string mangled = s;
@@ -244,7 +281,7 @@ inline string mangle_string(const string& s)
 	{
 		char c = *i_char;
 		unsigned pos = i_char - mangled.begin();
-		if (!isalnum_l(c, c_locale) && c != '_' && c != '$' && c != '\0')
+		if (!isalnum_l(c, c_locale) && c != '_' && c != '$')
 		{
 			std::ostringstream s;
 			s << "$" << std::hex << std::setw(2) << std::setfill('0') << (int) c;
