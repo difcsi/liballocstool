@@ -196,7 +196,8 @@ iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 	}
 	return iterator_base::END;
 }
-iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name)
+iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name,
+	subprogram_vaddr_interval_map_t const& subprograms_by_vaddr)
 {
 	if (this->found_type) return this->found_type;
 	/* we shouldn't be called unless we have a 'clean_typename'. */
@@ -214,6 +215,12 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 	 *   lightly (e.g. we do only 'sizeof T'), so we do "second chance" name-matching
 	 */
 	std::vector<iterator_df<compile_unit_die> > embodying_cus;
+	iterator_df<compile_unit_die> site_cu;
+	auto found_subp = subprograms_by_vaddr.find(this->file_addr - 1);
+	if (found_subp != subprograms_by_vaddr.end() && found_subp->second.size() == 1)
+	{
+		site_cu = found_subp->second.begin()->second.enclosing_cu();
+	}
 	auto cus = r.begin().children();
 	for (iterator_sibs<compile_unit_die> i_cu = cus.first; i_cu != cus.second; ++i_cu)
 	{
@@ -242,7 +249,9 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 
 				// FIXME: smarter search
 				// FIXME: look around a bit, since sizeof isn't enough to keep DIE in the object file
-				if (current_sourcepath == /*path(*/this->sourcefile/*)*/)
+				bool matched_with_comp_dir = current_sourcepath == /*path(*/this->sourcefile/*)*/;
+				if (matched_with_comp_dir
+					|| (site_cu && site_cu == i_cu && cu_srcfile_mayberelative == this->sourcefile))
 				{
 					// YES this CU embodies the source file, so we can search for the type
 					embodying_cus.push_back(i_cu);
@@ -311,7 +320,7 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 										<< " whereas we want one named "
 										<< *i_cu.name_here()
 										<< endl;
-									second_chance_type = i_found->second;
+									if (matched_with_comp_dir) second_chance_type = i_found->second;
 								}
 							}
 						}
@@ -436,7 +445,7 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 		else
 		{
 			iterator_df<type_die> found_type = iterator_base::END;
-			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name);
+			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name, subprograms_by_vaddr);
 			if (!found_type) found_type = i_a->find_alloc_type_in_dwarf(r, subprograms_by_vaddr);
 			/* We may still have no type for the allocation site.
 			 * At this stage, we should skip it if so. */
