@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <cctype>
+#include <climits>
 #include <cstdlib>
 #include <memory>
 #include <boost/algorithm/string.hpp>
@@ -48,6 +49,7 @@ using dwarf::core::iterator_df;
 using dwarf::core::iterator_bf;
 using dwarf::core::iterator_sibs;
 using dwarf::core::type_die;
+using dwarf::core::array_type_die;
 using dwarf::core::root_die;
 using dwarf::core::iterator_base;
 
@@ -128,6 +130,51 @@ create_arr0_type_for_element_type(root_die& r, iterator_df<type_die> element_t)
 					created.offset_here(), DW_AT_type))));
 	return created;
 }
+static iterator_df<type_die>
+find_or_create_array_type(root_die& r, const string& array_name,
+	const std::vector<iterator_df<compile_unit_die> >& cus, bool anywhere,
+	multimap<string, iterator_df<type_die> >& types_by_codeless_name,
+	vector<iterator_df<type_die> >& types_we_created)
+{
+	smatch m;
+	if (!regex_match(array_name, m, regex("__uniqtype____ARR([1-9][0-9]*)_(.*)"))) return iterator_base::END;
+	string element_name = "__uniqtype__" + m[2];
+	iterator_df<type_die> element_t;
+	auto found_elements = types_by_codeless_name.equal_range(element_name);
+	for (auto i_found = found_elements.first; i_found != found_elements.second; ++i_found)
+	{
+		if (anywhere) element_t = i_found->second;
+		else if (std::find(cus.begin(), cus.end(), i_found->second.enclosing_cu()) != cus.end())
+		{
+			element_t = i_found->second;
+			break;
+		}
+	}
+	if (!element_t) element_t = find_or_create_array_type(r, element_name, cus, anywhere,
+		types_by_codeless_name, types_we_created);
+	if (!element_t) return iterator_base::END;
+	auto opt_element_size = element_t->calculate_byte_size();
+	Dwarf_Unsigned count = std::stoull(m[1]);
+	if (!opt_element_size || *opt_element_size == 0
+		|| count * *opt_element_size >= INT_MAX) return iterator_base::END;
+	auto found_arrays = types_by_codeless_name.equal_range(array_name);
+	for (auto i_found = found_arrays.first; i_found != found_arrays.second; ++i_found)
+	{
+		if (i_found->second.is_a<array_type_die>()
+			&& codeful_name(i_found->second.as_a<array_type_die>()->get_type()) == codeful_name(element_t))
+		{
+			return i_found->second;
+		}
+	}
+	auto created = create_arr0_type_for_element_type(r, element_t);
+	auto subrange = r.make_new(created, DW_TAG_subrange_type);
+	encap::attribute_value v_count(count);
+	dynamic_cast<core::in_memory_abstract_die&>(subrange.dereference())
+		.attrs().insert(make_pair(DW_AT_count, v_count));
+	types_we_created.push_back(created);
+	types_by_codeless_name.insert(make_pair(array_name, created));
+	return created;
+}
 iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 	subprogram_vaddr_interval_map_t const& subprograms_by_vaddr)
 {
@@ -196,7 +243,8 @@ iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 	}
 	return iterator_base::END;
 }
-iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name)
+iterator_df<type_die> allocsite::find_named_type(root_die& r, multimap<string, iterator_df<type_die> >& types_by_codeless_name,
+	vector<iterator_df<type_die> >& types_we_created)
 {
 	if (this->found_type) return this->found_type;
 	/* we shouldn't be called unless we have a 'clean_typename'. */
@@ -327,6 +375,8 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 		}
 	} // end for each CU
 cu_loop_exit:
+	if (!found_type) found_type = find_or_create_array_type(r, *clean_typename, embodying_cus, false,
+		types_by_codeless_name, types_we_created);
 	if (!found_type)
 	{
 		cerr << "Warning: no type named " << *clean_typename
@@ -345,7 +395,9 @@ cu_loop_exit:
 			cerr << "Warning: guessing that we can get away with "
 				<< second_chance_type << endl;
 			found_type = second_chance_type;
-		} // else return
+		}
+		else if (embodying_cus.size() > 0) found_type = find_or_create_array_type(r, *clean_typename,
+			embodying_cus, true, types_by_codeless_name, types_we_created);
 	}
 	if (!found_type) return iterator_base::END;
 	/* NOTE: we can still get incomplete types used as sizeof, if the
@@ -436,7 +488,7 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 		else
 		{
 			iterator_df<type_die> found_type = iterator_base::END;
-			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name);
+			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name, types_we_created);
 			if (!found_type) found_type = i_a->find_alloc_type_in_dwarf(r, subprograms_by_vaddr);
 			/* We may still have no type for the allocation site.
 			 * At this stage, we should skip it if so. */
