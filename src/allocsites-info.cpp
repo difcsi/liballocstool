@@ -50,6 +50,8 @@ using dwarf::core::iterator_sibs;
 using dwarf::core::type_die;
 using dwarf::core::address_holding_type_die;
 using dwarf::core::array_type_die;
+using dwarf::core::with_data_members_die;
+using dwarf::core::data_member_die;
 using dwarf::core::root_die;
 using dwarf::core::iterator_base;
 
@@ -369,6 +371,52 @@ cu_loop_exit:
 	return found_type;
 }
 
+/* An array of pointers is named after what they point to, but its summary code has only
+ * the name of that, not its code. So arrays of pointers to different types of one name
+ * share a uniqtype, which can describe only one of them. */
+struct pointer_arrays
+{
+	map<codeful_name, set<codeful_name> > pointees;
+
+	static bool is_one(iterator_df<type_die> t)
+	{
+		if (!t.is_a<array_type_die>()) return false;
+		auto element_t = t.as_a<array_type_die>()->ultimate_element_type();
+		return element_t && element_t->get_concrete_type().is_a<address_holding_type_die>();
+	}
+	void add(iterator_df<type_die> array_t, iterator_df<type_die> element_t)
+	{
+		auto t = element_t;
+		while (t && (t = t->get_concrete_type()))
+		{
+			if (t.is_a<array_type_die>()) t = t.as_a<array_type_die>()->find_type();
+			else if (t.is_a<address_holding_type_die>()) t = t.as_a<address_holding_type_die>()->find_type();
+			else break;
+		}
+		auto pointee = codeful_name(t);
+		// a mere declaration doesn't conflict with a definition
+		if (pointee.first != "") pointees[codeful_name(array_t)].insert(pointee);
+	}
+	bool has_ambiguous(iterator_df<type_die> t) const
+	{
+		if (t) t = t->get_concrete_type();
+		if (!t) return false;
+		if (is_one(t))
+		{
+			auto found = pointees.find(codeful_name(t));
+			return found != pointees.end() && found->second.size() > 1;
+		}
+		if (t.is_a<array_type_die>()) return has_ambiguous(t.as_a<array_type_die>()->find_type());
+		if (!t.is_a<with_data_members_die>()) return false;
+		auto members = t.children().subseq_of<data_member_die>();
+		for (auto i_m = members.first; i_m != members.second; ++i_m)
+		{
+			if (has_ambiguous(i_m->find_type())) return true;
+		}
+		return false;
+	}
+};
+
 vector<iterator_df<type_die> >
 ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 {
@@ -382,6 +430,7 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 	gather_defined_subprograms(r, subprograms_by_vaddr, subprograms_by_key);
 
 	vector<iterator_df<type_die> > types_we_created;
+	pointer_arrays arrays;
 	for (auto i_a = as.begin(); i_a != as.end(); ++i_a)
 	{
 		if (i_a->is_synthetic)
@@ -474,10 +523,27 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 						"__ARR_", 6));
 					types_we_created.push_back(i_a->found_type);
 				}
+				if (pointer_arrays::is_one(i_a->found_type)) arrays.add(i_a->found_type, found_type);
 			}
 			else i_a->found_type = found_type;
 		}
 	}
+	for (auto i_t = types_by_codeless_name.begin(); i_t != types_by_codeless_name.end(); ++i_t)
+	{
+		if (pointer_arrays::is_one(i_t->second)) arrays.add(i_t->second, i_t->second);
+	}
+	for (auto i_a = as.begin(); i_a != as.end(); ++i_a)
+	{
+		// other structs come from the debug info, and are emitted with it
+		if (!i_a->found_type || !(i_a->is_synthetic || pointer_arrays::is_one(i_a->found_type))
+			|| !arrays.has_ambiguous(i_a->found_type)) continue;
+		std::cerr << "Ambiguous type " << codeful_name(i_a->found_type).second
+			<< " for allocation site at address 0x" << std::hex << i_a->file_addr << std::dec
+			<< " in " << i_a->objname << "(in " << i_a->sourcefile << ")" << std::endl;
+		i_a->found_type = iterator_base::END;
+	}
+	types_we_created.erase(std::remove_if(types_we_created.begin(), types_we_created.end(),
+		[&arrays](iterator_df<type_die> t) { return arrays.has_ambiguous(t); }), types_we_created.end());
 	return types_we_created;
 }
 
