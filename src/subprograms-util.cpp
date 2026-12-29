@@ -28,6 +28,9 @@ gather_defined_subprograms(root_die& root,
 	/* FIXME: could speed this up by cutting off the search underneath
 	 * certain tags. But which? Subprograms need not be grandchildren of the root,
 	 * if we have namespaces or the like. */
+	Elf *e = root.get_elf();
+	GElf_Ehdr ehdr;
+	bool is_linked = e && gelf_getehdr(e, &ehdr) && ehdr.e_type != ET_REL;
 	for (iterator_df<> i = root.begin(); i != root.end(); ++i)
 	{
 		if (i.is_a<subprogram_die>())
@@ -44,6 +47,17 @@ gather_defined_subprograms(root_die& root,
 				(!i_subp->get_inline() || *i_subp->get_inline() == DW_INL_not_inlined)
 			)
 			{
+				auto all_intervals = i_subp->file_relative_intervals(root, nullptr, nullptr);
+				// code that the linker removed is described as if it were at 0, all parts of a function on top of each other
+				bool had_code = !all_intervals.empty();
+				Dwarf_Addr end = 0;
+				while (is_linked && !all_intervals.empty() && all_intervals.begin()->first.lower() == end)
+				{
+					end = all_intervals.begin()->first.upper();
+					all_intervals.erase(all_intervals.begin());
+				}
+				if (had_code && all_intervals.empty()) continue;
+
 				string sourcefile_name = i_subp->get_decl_file() ? 
 					i_cu->source_file_name(*i_subp->get_decl_file())
 					: "(unknown source file)";
@@ -72,7 +86,6 @@ gather_defined_subprograms(root_die& root,
 						<< ")"
 						<< endl;
 				}
-				auto all_intervals = i_subp->file_relative_intervals(root, nullptr, nullptr);
 				cerr << "Adding subprogram " << i_subp.summary()
 					<< " with intervals: ";
 				for (auto i_int = all_intervals.begin(); i_int != all_intervals.end();
