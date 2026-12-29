@@ -11,7 +11,7 @@
 #include <boost/optional.hpp>
 #include <boost/regex.hpp>
 // #include <regex> // broken in GNU libstdc++!
-//#include <boost/filesystem.hpp>
+#include <boost/filesystem.hpp>
 #include <srk31/algorithm.hpp>
 #include <srk31/ordinal.hpp>
 #include <fileno.hpp>
@@ -198,158 +198,105 @@ iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 	}
 	return iterator_base::END;
 }
-iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name)
+// with LTO, not the CU of the function that contains the call
+static iterator_df<compile_unit_die>
+find_cu_of_call(root_die& r, subprogram_vaddr_interval_map_t const& subprograms_by_vaddr,
+	Dwarf_Addr return_addr, const string& sourcefile, unsigned line, const string& callee)
+{
+	auto found = subprograms_by_vaddr.find(return_addr - 1);
+	if (found == subprograms_by_vaddr.end() || found->second.size() != 1) return iterator_base::END;
+	iterator_base i_subp = found->second.begin()->second;
+	vector<iterator_base> functions(1, i_subp);
+	unsigned start_depth = i_subp.depth();
+	for (iterator_bf_skipping_types i_bf = i_subp; i_bf != iterator_base::END; i_bf.increment(start_depth + 1))
+	{
+		if (i_bf.tag_here() != DW_TAG_inlined_subroutine) continue;
+		auto intervals = i_bf.as_a<core::with_static_location_die>()->file_relative_intervals(r, nullptr, nullptr);
+		if (intervals.find(return_addr - 1) != intervals.end()) functions.push_back(i_bf);
+	}
+	auto normal = [](const string& p) { return boost::filesystem::path(p).lexically_normal(); };
+	auto file = normal(sourcefile);
+	// the call is one that was inlined (see merge-allocs.sh), or in the innermost function
+	set<iterator_df<compile_unit_die> > cus;
+	iterator_df<compile_unit_die> cu;
+	opt<string> name, caller;
+	bool maybe_innermost = false;
+	for (auto i_f = functions.begin(); i_f != functions.end(); ++i_f)
+	{
+		iterator_base f = *i_f;
+		for (unsigned n = 0; f.has_attr(DW_AT_abstract_origin); ++n)
+		{
+			if (n == 16) return iterator_base::END; // damaged
+			f = f.attr(DW_AT_abstract_origin).get_refiter();
+		}
+		if (cu)
+		{
+			auto link_cu = i_f->enclosing_cu();
+			auto attrs = i_f->copy_attrs();
+			auto call_file = attrs.find(DW_AT_call_file), call_line = attrs.find(DW_AT_call_line);
+			Dwarf_Unsigned n = call_file != attrs.end() ? call_file->second.get_unsigned() : -1;
+			unsigned count = link_cu->source_file_count();
+			bool is_known = call_line != attrs.end()
+				&& (link_cu->get_version_stamp() < 5 ? n > 0 && n <= count : n < count);
+			string path = is_known ? link_cu->source_file_name(n) : "";
+			if (path.substr(0, 1) != "/" && link_cu->get_comp_dir()) path = *link_cu->get_comp_dir() + '/' + path;
+			bool is_there = is_known && call_line->second.get_unsigned() == line && normal(path) == file;
+			bool is_callee = f.name_here() && *f.name_here() == callee;
+			if (is_there || is_callee || !is_known) cus.insert(cu);
+			if (is_there != is_callee || !is_known) maybe_innermost = true;
+			if (is_there && is_callee) caller = name;
+		}
+		name = f.name_here();
+		cu = f.enclosing_cu();
+	}
+	// a header's function can be both
+	if (cus.empty() || maybe_innermost || (caller && caller == name)) cus.insert(cu);
+	return cus.size() == 1 ? *cus.begin() : iterator_df<compile_unit_die>();
+}
+iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name,
+	subprogram_vaddr_interval_map_t const& subprograms_by_vaddr)
 {
 	if (this->found_type) return this->found_type;
 	/* we shouldn't be called unless we have a 'clean_typename'. */
 	assert(this->clean_typename);
-	iterator_df<compile_unit_die> found_cu;
-	opt<string> found_sourcefile_path;
 	iterator_df<type_die> found_type;
-	iterator_df<type_die> second_chance_type;
-	/* Find a CU such that
-	 * - one of its source files is named sourcefile, taken relative to comp_dir if necessary;
-	 * - that file defines a type of the name we want
-	 * This search is necessary because
-	 * - different types of the same name might appear (in different CUs), and
-	 * - compilers are not always great about emitting DIEs if a type is used only
-	 *   lightly (e.g. we do only 'sizeof T'), so we do "second chance" name-matching
-	 */
-	std::vector<iterator_df<compile_unit_die> > embodying_cus;
-	auto cus = r.begin().children();
-	for (iterator_sibs<compile_unit_die> i_cu = cus.first; i_cu != cus.second; ++i_cu)
+	// void comes out in the allocsites
+	if (*this->clean_typename == "__uniqtype____uninterpreted_byte"
+		|| *this->clean_typename == "__uniqtype__void")
 	{
-		if (i_cu->get_name() && i_cu->get_comp_dir())
+		found_type = get_or_create_uninterpreted_byte_type(r); // i.e. void
+	}
+	else if (*this->clean_typename == "__uniqtype____EXISTS1___PTR__1")
+	{
+		found_type = get_or_create_generic_pointer_type(r);
+	}
+	else
+	{
+		// other CUs may have a different type of this name
+		auto cu = find_cu_of_call(r, subprograms_by_vaddr, this->file_addr, this->sourcefile,
+			this->line, this->callee);
+		auto found_types = types_by_codeless_name.equal_range(*this->clean_typename);
+		for (auto i_found = found_types.first; cu && i_found != found_types.second; ++i_found)
 		{
-			auto cu_die_name = *i_cu->get_name();
-			auto cu_comp_dir = *i_cu->get_comp_dir();
-
-			for (unsigned i_srcfile = 1; i_srcfile <= i_cu->source_file_count(); i_srcfile++)
+			auto t = i_found->second;
+			if (t.enclosing_cu() != cu) continue;
+			auto s = t.as_a<core::with_data_members_die>();
+			if (s && s->get_declaration() && *s->get_declaration()) continue;
+			if (found_type && codeful_name(t) != codeful_name(found_type))
 			{
-				/* Does this source file have a matching name? */
-				string current_sourcepath;
-				string cu_srcfile_mayberelative = i_cu->source_file_name(i_srcfile);
-				//if (!path(cu_srcfile_mayberelative).has_root_directory())
-				if (cu_srcfile_mayberelative.length() > 0 && cu_srcfile_mayberelative.at(0) != '/')
-				{
-					current_sourcepath = cu_comp_dir + '/' + cu_srcfile_mayberelative;
-				}
-				else current_sourcepath = /*path(*/cu_srcfile_mayberelative/*)*/;
-
-				//cerr << "CU " << *i_cu->get_name() << " sourcefile " << i_srcfile << " is " <<
-				//	cu_srcfile_mayberelative
-				//	<< ", sourcepath "
-				//	<< current_sourcepath
-				//	<< endl;
-
-				// FIXME: smarter search
-				// FIXME: look around a bit, since sizeof isn't enough to keep DIE in the object file
-				if (current_sourcepath == /*path(*/this->sourcefile/*)*/)
-				{
-					// YES this CU embodies the source file, so we can search for the type
-					embodying_cus.push_back(i_cu);
-
-					// void comes out in the allocsites
-					if (this->clean_typename->size() > 0 &&
-						(*this->clean_typename == "__uniqtype____uninterpreted_byte"
-						|| *this->clean_typename == "__uniqtype__void"))
-					{
-						found_type = get_or_create_uninterpreted_byte_type(r); // i.e. void
-						goto cu_loop_exit;
-					}
-					else if (this->clean_typename->size() > 0 &&
-						(*this->clean_typename == "__uniqtype____EXISTS1___PTR__1"))
-					{
-						found_type = get_or_create_generic_pointer_type(r);
-						goto cu_loop_exit;
-					}
-					else if (clean_typename->size() > 0)
-					{
-						auto found_types = types_by_codeless_name.equal_range(*this->clean_typename);
-						if (found_types.first == found_types.second)
-						{
-							cerr << "Found no types for symbol name "
-								<< *this->clean_typename << "; unique symbol names were: " << endl;
-							set<string> uniques;
-							for (auto i_el = types_by_codeless_name.begin();
-								i_el != types_by_codeless_name.end(); ++i_el)
-							{
-								uniques.insert(i_el->first);
-							}
-							for (auto i_el = uniques.begin();
-								i_el != uniques.end(); ++i_el)
-							{
-								if (i_el != uniques.begin()) cerr << ", ";
-								cerr << *i_el;
-							}
-						}
-						else
-						{
-							/* Make sure we get the version that is defined in this CU. */
-							for (auto i_found = found_types.first; i_found != found_types.second; ++i_found)
-							{
-								if (i_found->second.enclosing_cu()
-									== i_cu)
-								{
-									found_type = i_found->second;
-									// we can exit the loop now
-
-									cerr << "Success: found a type named " << i_found->first
-										<< " in a CU named "
-										<< *i_found->second.enclosing_cu().name_here()
-										<< " == "
-										<< *i_cu.name_here()
-										<< endl;
-									goto cu_loop_exit;
-								}
-								else
-								{
-									assert(i_found->second.enclosing_cu().offset_here()
-										!= i_cu.offset_here());
-
-									cerr << "Found a type named " << i_found->first
-										<< " but it was defined in a CU named "
-										<< name_or_offset(i_found->second.enclosing_cu())
-										<< " whereas we want one named "
-										<< *i_cu.name_here()
-										<< endl;
-									second_chance_type = i_found->second;
-								}
-							}
-						}
-						// if we got here, we failed...
-						/* If we fail, we will go round again, since
-						 * we might find another CU that
-						 * - embodies this source file, and
-						 * - contains more DWARF types. */
-						found_type = iterator_base::END;
-					}
-				}
+				found_type = iterator_base::END;
+				break;
 			}
+			found_type = t;
 		}
-	} // end for each CU
-cu_loop_exit:
+	}
 	if (!found_type)
 	{
-		cerr << "Warning: no type named " << *clean_typename
-			<< " in CUs embodying source file " << sourcefile
-			<< " (found " << embodying_cus.size() << ":";
-			for (auto i_cu = embodying_cus.begin(); i_cu != embodying_cus.end(); ++i_cu)
-			{
-				if (i_cu != embodying_cus.begin()) cerr << ", ";
-				cerr << *(*i_cu)->get_name();
-			}
-			cerr << ") but required by allocsite: " << objname
-			<< "<" << *clean_typename << "> @ vaddr " << std::hex << file_addr << std::dec << ">" << endl;
-
-		if (second_chance_type)
-		{
-			cerr << "Warning: guessing that we can get away with "
-				<< second_chance_type << endl;
-			found_type = second_chance_type;
-		} // else return
+		cerr << "Warning: no type, or several, named " << *clean_typename
+			<< " in the CU of allocsite: " << objname
+			<< " @ vaddr " << std::hex << file_addr << std::dec << endl;
+		return iterator_base::END;
 	}
-	if (!found_type) return iterator_base::END;
 	/* NOTE: we can still get incomplete types used as sizeof, if the
 	 * user did "offsetof" on a field in them. That is how we will get
 	 * them here. FIXME: if the user uses offsetof even on a *complete*
@@ -445,7 +392,7 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 		else
 		{
 			iterator_df<type_die> found_type = iterator_base::END;
-			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name);
+			if (i_a->clean_typename) found_type = i_a->find_named_type(r, types_by_codeless_name, subprograms_by_vaddr);
 			if (!found_type) found_type = i_a->find_alloc_type_in_dwarf(r, subprograms_by_vaddr);
 			/* We may still have no type for the allocation site.
 			 * At this stage, we should skip it if so. */
@@ -490,6 +437,7 @@ read_allocsites(std::istream& in)
 	string sourcefile; 
 	unsigned line;
 	unsigned end_line;
+	string callee;
 	opt<string> alloc_typename;
 	bool might_be_array = true; // default to "yes, might be"
 	/*  ^^ might_be_array will not be touched by read_allocs_line unless it find a typename  */
@@ -500,7 +448,7 @@ read_allocsites(std::istream& in)
 	
 	while (std::getline(in, str)
 		&& 0 == read_allocs_line(str, objname, symname, file_addr, sourcefile, line,
-			end_line, alloc_typename, might_be_array))
+			end_line, callee, alloc_typename, might_be_array))
 	{
 		opt<string> maybe_clean_typename;
 		bool is_synthetic = false;
@@ -518,7 +466,7 @@ read_allocsites(std::istream& in)
 		
 		allocsites_to_add.push_back((allocsite){
 			maybe_clean_typename, sourcefile, objname, file_addr,
-			is_synthetic, might_be_array
+			is_synthetic, might_be_array, line, callee
 		});
 	} // end while read line
 	cerr << "Found " << allocsites_to_add.size() << " allocation sites" << endl;
@@ -547,6 +495,7 @@ int read_allocs_line(
 	string& cuname,
 	unsigned& line,
 	unsigned& end_line,
+	string& alloc_targetfun,
 	opt<string>& alloc_typename,
 	bool& might_be_array
 )
@@ -567,7 +516,6 @@ int read_allocs_line(
 	do { \
 		if ((stream).bad()) report_error(fieldname, (buf)); \
 	   } while (0)		
-	string alloc_targetfun;
 	std::getline(s, objname, '\t'); check_error(s, objname, str);
 	std::getline(s, symname, '\t'); check_error(s, symname, str);
 	std::getline(s, file_addrstr, '\t'); check_error(s, offset, str);
