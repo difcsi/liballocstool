@@ -408,7 +408,14 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 			};
 			auto before_snapshot = snapshot_types();
 			// if we got here, "clean_typename" is actually a dwarfidl expression
-			auto created = dwarfidl::create_dies(last_cu, *i_a->clean_typename);
+			// other CUs may have different types of the names it uses, so look in the call's own first
+			iterator_df<compile_unit_die> site_cu;
+			auto found_subp = subprograms_by_vaddr.find(i_a->file_addr - 1);
+			if (found_subp != subprograms_by_vaddr.end() && found_subp->second.size() == 1)
+			{
+				site_cu = found_subp->second.begin()->second.enclosing_cu();
+			}
+			auto created = dwarfidl::create_dies(last_cu, *i_a->clean_typename, site_cu);
 			if (!created)
 			{
 				std::cerr << "No type found for allocation site at address 0x" << std::hex
