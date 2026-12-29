@@ -49,6 +49,7 @@ struct master_relation_t : public std::map< codeful_name, iterator_df<type_die> 
 	master_relation_t(Args&&... args): map(std::forward<Args>(args)...) {}
 
 	map<codeful_name, set< string > > aliases;
+	set< pair<root_die *, dwarf::lib::Dwarf_Off> > walked; // by transitively_add_type
 
 #if 0
 	codeful_name key_for_type(iterator_df<type_die> t)
