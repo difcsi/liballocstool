@@ -818,7 +818,10 @@ void write_master_relation(master_relation_t& r,
 					mangled_name,
 					i_vert->first.second,
 					(opt_sz ? (int) *opt_sz : (real_members.size() > 0 ? -1 : 0)) /* pos_maxoff */,
-					array_len
+					array_len,
+					optional<string>(),
+					/* use_section_group */ !dependent_on_incomplete,
+					/* emit_weak_definition */ dependent_on_incomplete
 				);
 			}
 			else
@@ -827,7 +830,9 @@ void write_master_relation(master_relation_t& r,
 				 * arrays. For now, just assume that the memory-bounds flex treatment
 				 * is appropriate.*/
 				write_uniqtype_open_flex_array(out, mangled_name, i_vert->first.second,
-					optional<string>());
+					optional<string>(),
+					/* use_section_group */ !dependent_on_incomplete,
+					/* emit_weak_definition */ dependent_on_incomplete);
 			}
 			
 			// compute and print destination name
@@ -1477,7 +1482,8 @@ void write_uniqtype_open_array(std::ostream& o,
 	bool make_weak_definition
 	)
 {
-	write_uniqtype_open_generic(o, mangled_typename, unmangled_typename, pos_maxoff);
+	write_uniqtype_open_generic(o, mangled_typename, unmangled_typename, pos_maxoff,
+		use_section_group, make_weak_definition);
 	o << "{ array: { 1, " << nelems << " } },\n\t"
 		<< "/* make_precise */ (void*)0, /* related */ {\n\t\t";
 }
@@ -1490,7 +1496,8 @@ void write_uniqtype_open_flex_array(std::ostream& o,
 	)
 {
 	std::ostringstream s; s << UNIQTYPE_POS_MAXOFF_UNBOUNDED;
-	write_uniqtype_open_generic(o, mangled_typename, unmangled_typename, s.str());
+	write_uniqtype_open_generic(o, mangled_typename, unmangled_typename, s.str(),
+		use_section_group, make_weak_definition);
 	o << "{ array: { 1, " << UNIQTYPE_ARRAY_LENGTH_UNBOUNDED << " } },\n\t"
 		<< "/* make_precise */ __liballocs_make_array_precise_with_memory_bounds, /* related */ {\n\t\t";
 }
@@ -2221,7 +2228,18 @@ string codestring_for_type(iterator_df<type_die> t)
 opt<uint32_t> type_summary_code(core::iterator_df<core::type_die> t)
 {
 	if (!t) return opt<uint32_t>(0);
-	else return t->summary_code();
+	opt<uint32_t> code = t->summary_code();
+	auto concrete_t = t->get_concrete_type();
+	if (!concrete_t.is_a<array_type_die>()) return code;
+	auto element_t = concrete_t.as_a<array_type_die>()->ultimate_element_type();
+	if (!element_t.is_a<address_holding_type_die>()) return code;
+	auto pointee_t = element_t.as_a<address_holding_type_die>()->find_ultimate_reached_type().second;
+	if (!pointee_t || pointee_t.is_a<base_type_die>() || pointee_t.is_a<unspecified_type_die>()) return code;
+	/* In libdwarfpp's code of an array, a pointer counts only by the name of its pointee,
+	 * but two CUs can have different types of one name. The pointer's own code tells them apart. */
+	dwarf::core::summary_code_word<uint32_t> output_word;
+	output_word << code << type_summary_code(element_t);
+	return output_word.val;
 }
 opt<uint32_t> signedness_complement_type_summary_code(core::iterator_df<core::base_type_die> base_t)
 {

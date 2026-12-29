@@ -48,7 +48,6 @@ using dwarf::core::iterator_df;
 using dwarf::core::iterator_bf;
 using dwarf::core::iterator_sibs;
 using dwarf::core::type_die;
-using dwarf::core::address_holding_type_die;
 using dwarf::core::array_type_die;
 using dwarf::core::root_die;
 using dwarf::core::iterator_base;
@@ -454,13 +453,11 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 				auto codeless_arr0_name = mangle_typename(make_pair("",
 					string("__ARR_") + codeful_name(found_type).second));
 				auto found_arr0s = types_by_codeless_name.equal_range(codeless_arr0_name);
-				/* Another CU may have an array of a different type of this name. Of pointers any
-				 * array will do: its summary code has only their name. */
-				bool any_will_do = found_type->get_concrete_type().is_a<address_holding_type_die>();
+				/* Another CU may have an array of a different type of this name. */
 				auto found_arr0 = std::find_if(found_arr0s.first, found_arr0s.second,
-					[&found_type, any_will_do](const multimap<string, iterator_df<type_die> >::value_type& p) {
-						return any_will_do || (p.second.is_a<array_type_die>()
-							&& codeful_name(p.second.as_a<array_type_die>()->find_type()) == codeful_name(found_type));
+					[&found_type](const multimap<string, iterator_df<type_die> >::value_type& p) {
+						return p.second.is_a<array_type_die>()
+							&& codeful_name(p.second.as_a<array_type_die>()->find_type()) == codeful_name(found_type);
 					});
 				if (found_arr0 != found_arr0s.second)
 				{
