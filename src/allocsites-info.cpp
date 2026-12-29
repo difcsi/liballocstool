@@ -132,8 +132,9 @@ iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 	subprogram_vaddr_interval_map_t const& subprograms_by_vaddr)
 {
 	/* Search the DWARF call site information.
-	 * First find the subprogram that contains the file vaddr. */
-	auto found = subprograms_by_vaddr.find(this->file_addr);
+	 * First find the subprogram that contains the call. Its file vaddr is
+	 * the return address, which may be past the end of the subprogram. */
+	auto found = subprograms_by_vaddr.find(this->file_addr - 1);
 	if (found != subprograms_by_vaddr.end())
 	{
 		auto subp_set = found->second;
@@ -437,7 +438,8 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 			};
 			for (auto i_t = all_created.begin(); i_t != all_created.end(); ++i_t)
 			{
-				add_type(*i_t);
+				// an array's subrange isn't a type of its own; cf. make_exhaustive_master_relation
+				if (!i_t->is_a<core::subrange_type_die>()) add_type(*i_t);
 			}
 		}
 		else
@@ -481,7 +483,7 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 vector<allocsite>
 read_allocsites(std::istream& in)
 {
-	char buf[4096];
+	string str;
 	string objname;
 	string symname;
 	unsigned file_addr;
@@ -496,8 +498,8 @@ read_allocsites(std::istream& in)
 	
 	opt<string> seen_objname;
 	
-	while (in.getline(buf, sizeof buf - 1)
-		&& 0 == read_allocs_line(string(buf), objname, symname, file_addr, sourcefile, line,
+	while (std::getline(in, str)
+		&& 0 == read_allocs_line(str, objname, symname, file_addr, sourcefile, line,
 			end_line, alloc_typename, might_be_array))
 	{
 		opt<string> maybe_clean_typename;
