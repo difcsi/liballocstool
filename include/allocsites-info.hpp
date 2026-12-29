@@ -31,9 +31,12 @@ struct allocsite
 	unsigned file_addr;
 	bool is_synthetic;
 	bool might_be_array;
+	unsigned line;
+	string callee;
 	iterator_df<core::type_die> found_type;
 	iterator_df<core::type_die> find_alloc_type_in_dwarf(root_die& r, subprogram_vaddr_interval_map_t const& subprograms_by_vaddr);
-	iterator_df<core::type_die> find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name);
+	iterator_df<core::type_die> find_named_type(root_die& r, const multimap<string, iterator_df<type_die> >& types_by_codeless_name,
+		subprogram_vaddr_interval_map_t const& subprograms_by_vaddr);
 };
 
 vector<allocsite> read_allocsites(std::istream& in);
@@ -53,6 +56,7 @@ int read_allocs_line(
 	string& cuname,
 	unsigned& line,
 	unsigned& end_line,
+	string& alloc_targetfun,
 	opt<string>& alloc_typename,
 	bool& might_be_array
 );
