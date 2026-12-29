@@ -2225,11 +2225,37 @@ string codestring_for_type(iterator_df<type_die> t)
 // 	return iterator_df<type_die>(cu.named_child(name)); //shared_ptr<type_die>();
 // }
 
+/* A made-up struct is named after a source line, and if that is in a header, structs with
+ * different members can have one name. In libdwarfpp's code, pointers count only by name.
+ * This is FNV-1a: in a summary_code_word, equal codes four steps apart would cancel. */
+static uint32_t made_up_struct_code(uint32_t code, iterator_df<type_die> struct_t)
+{
+	uint32_t hash = 0x811c9dc5;
+	auto add = [&hash](opt<uint32_t> word) {
+		hash = (hash ^ (word ? 1 : 0)) * 0x01000193;
+		for (unsigned shift = 0; shift < 32; shift += 8)
+		{
+			hash = (hash ^ (((word ? *word : 0) >> shift) & 0xff)) * 0x01000193;
+		}
+	};
+	add(code);
+	auto members = struct_t.children().subseq_of<member_die>();
+	for (auto i_memb = members.first; i_memb != members.second; ++i_memb)
+	{
+		add(type_summary_code(i_memb->get_type()));
+	}
+	return hash;
+}
 opt<uint32_t> type_summary_code(core::iterator_df<core::type_die> t)
 {
 	if (!t) return opt<uint32_t>(0);
 	opt<uint32_t> code = t->summary_code();
 	auto concrete_t = t->get_concrete_type();
+	if (code && concrete_t.is_a<with_data_members_die>() && concrete_t.name_here()
+		&& concrete_t.name_here()->find("dumpallocs_synthetic_") == 0)
+	{
+		return made_up_struct_code(*code, concrete_t);
+	}
 	if (!concrete_t.is_a<array_type_die>()) return code;
 	auto element_t = concrete_t.as_a<array_type_die>()->ultimate_element_type();
 	if (!element_t.is_a<address_holding_type_die>()) return code;
