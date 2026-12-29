@@ -168,7 +168,8 @@ iterator_df<type_die> allocsite::find_alloc_type_in_dwarf(root_die& r,
 #define DW_AT_call_return_pc 0x7d
 #endif
 				auto attrs = i_bf.copy_attrs();
-				auto found = attrs.find(DW_AT_call_return_pc);
+				auto found = attrs.find(i_bf.tag_here() == DW_TAG_GNU_call_site
+					? DW_AT_low_pc : DW_AT_call_return_pc);
 				if (found != attrs.end())
 				{
 					Dwarf_Addr return_pc = found->second.get_address().addr;
@@ -307,7 +308,7 @@ iterator_df<type_die> allocsite::find_named_type(root_die& r, const multimap<str
 
 									cerr << "Found a type named " << i_found->first
 										<< " but it was defined in a CU named "
-										<< *i_found->second.enclosing_cu().name_here()
+										<< name_or_offset(i_found->second.enclosing_cu())
 										<< " whereas we want one named "
 										<< *i_cu.name_here()
 										<< endl;
@@ -408,7 +409,13 @@ ensure_needed_types_and_assign_to_allocsites(root_die& r, vector<allocsite>& as)
 			auto before_snapshot = snapshot_types();
 			// if we got here, "clean_typename" is actually a dwarfidl expression
 			auto created = dwarfidl::create_dies(last_cu, *i_a->clean_typename);
-			assert(created);
+			if (!created)
+			{
+				std::cerr << "No type found for allocation site at address 0x" << std::hex
+					<< i_a->file_addr << std::dec << " in " << i_a->objname
+					<< "(in " << i_a->sourcefile << ")" << std::endl;
+				continue;
+			}
 			assert(created.is_a<type_die>());
 			auto after_snapshot = snapshot_types();
 			// difference the snapshots
